@@ -247,53 +247,71 @@ function button(text,action,primary=false){
   return `<button data-action="${action}" class="${primary?'primary':''}">${text}</button>`
 }
 function choice(){return state.letter===null?'':names[state.letter]+signs[state.mod]}
-let earContext,playing
+// PCM mono local. play() se llama dentro del toque, sin esperar a AudioContext.
+function lessonWav(events){
+  const rate=24000
+  const frames=events.map(group=>Math.round(rate*(group.length>1 ? .96 : events.length<=3 ? .78 : .39)))
+  const gap=Math.round(rate*.055)
+  const bytes=2*(frames.reduce((sum,n)=>sum+n,0)+gap*(events.length-1))
+  const wav=new DataView(new ArrayBuffer(44+bytes))
+  const tag=(i,str)=>[...str].forEach((ch,j)=>wav.setUint8(i+j,ch.charCodeAt(0)))
+  tag(0,'RIFF')
+  tag(8,'WAVEfmt ')
+  tag(36,'data')
+  for(const [i,n] of [[4,36+bytes],[16,16],[24,rate],[28,rate*2],[40,bytes]])wav.setUint32(i,n,true)
+  for(const [i,n] of [[20,1],[22,1],[32,2],[34,16]])wav.setUint16(i,n,true)
+  let pos=44
+  events.forEach((group,j)=>{
+    const len=frames[j]
+    const steps=group.map(k=>2*Math.PI*440*2**((k-69)/12)/rate)
+    for(let i=0;i<len;i++){
+      const envelope=Math.min(1,i/(.012*rate),(len-1-i)/(.065*rate))*(1-.5*i/len)
+      let sample=0
+      for(const step of steps)sample+=Math.sin(step*i)+.16*Math.sin(2*step*i)+.07*Math.sin(3*step*i)
+      wav.setInt16(pos,Math.round(23000*envelope*sample/group.length),true)
+      pos+=2
+    }
+    pos+=2*gap
+  })
+  return new Blob([wav.buffer],{type:'audio/wav'})
+}
+let playing=null
 function silence(){
   if(!playing)return
-  const {btn,bus,timer}=playing
-  clearTimeout(timer)
-  bus.disconnect()
-  btn.setAttribute('aria-pressed','false')
+  const {btn,audio,url,timer}=playing
   playing=null
+  clearTimeout(timer)
+  audio.onended=audio.onerror=null
+  audio.pause()
+  audio.removeAttribute('src')
+  audio.load()
+  audio.remove()
+  URL.revokeObjectURL(url)
+  btn.setAttribute('aria-pressed','false')
 }
-async function hear(btn){
+function hear(btn){
   const repeat=playing?.btn===btn
   silence()
   if(repeat)return
   const h=btn.dataset.index!==undefined?state.history[+btn.dataset.index]:
     state.feedback?state.history.at(-1):nextQuestion(state.history)
-  const events=example(question(h),btn.dataset.sound,h.value)
-  try{
-    const ctx=earContext??=new AudioContext()
-    const bus=ctx.createGain()
-    const run=playing={btn,bus}
-    btn.setAttribute('aria-pressed','true')
-    bus.connect(ctx.destination)
-    await ctx.resume()
+  const audio=document.createElement('audio')
+  audio.hidden=true
+  document.body.append(audio)
+  const run=playing={btn,audio,url:URL.createObjectURL(lessonWav(example(question(h),btn.dataset.sound,h.value)))}
+  const failed=()=>{
     if(playing!==run)return
-    let at=ctx.currentTime+.03
-    for(const group of events){
-      const duration=group.length>1?.96:events.length<=3?.78:.39
-      for(const k of group){
-        const osc=ctx.createOscillator(),gain=ctx.createGain()
-        osc.type='triangle'
-        osc.frequency.value=440*2**((k-69)/12)
-        const peak=.23/Math.sqrt(group.length)
-        gain.gain.setValueAtTime(0,at)
-        gain.gain.linearRampToValueAtTime(peak,at+.013)
-        gain.gain.exponentialRampToValueAtTime(peak*.42,at+duration-.07)
-        gain.gain.linearRampToValueAtTime(0,at+duration)
-        osc.connect(gain).connect(bus)
-        osc.start(at)
-        osc.stop(at+duration)
-      }
-      at+=duration+.055
-    }
-    run.timer=setTimeout(silence,(at-ctx.currentTime)*1000+80)
-  }catch{
     silence()
-    btn.textContent='Audio no disponible · Reintentar'
+    btn.textContent=btn.dataset.label+' · No se pudo reproducir. Reintentar'
   }
+  if(!btn.dataset.label)btn.dataset.label=btn.textContent
+  btn.textContent=btn.dataset.label
+  btn.setAttribute('aria-pressed','true')
+  audio.onended=()=>{if(playing===run)silence()}
+  audio.onerror=failed
+  run.timer=setTimeout(()=>{if(audio.currentTime===0)failed()},3000)
+  audio.src=run.url
+  try{audio.play().catch(failed)}catch{failed()}
 }
 function listenButton(mode,label,index){
   return `<button class="hear" aria-pressed="false" data-sound="${mode}" ${index===undefined?'':'data-index="'+index+'"'}>${label}</button>`
