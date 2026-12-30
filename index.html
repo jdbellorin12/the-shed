@@ -954,17 +954,18 @@ function setupLive(){
   const rounds=[
     ['C7 · x3231x','C9 · x3233x','C7(♯9) · x3234x'],
     ['Dmaj7 · x57675','Dm7 · x57565','Dm7♭5 · x5656x'],
-    ['Dm7 · x5756x','Dm · x5776x','Dm7 · x57565']
+    ['Dm7 · x5756x','Dm · x5776x','Dm7 · x57565'],
+    ['G7(♭9) · 3x3434','G13 · 3x345x','G13(♭9) · 3x3454']
   ]
-  const trialKeys=['shedTrial','shedTrial2','shedTrial3']
+  const trialKeys=['shedTrial','shedTrial2','shedTrial3','shedTrial4']
   const records=trialKeys.map(key=>{
     try{const saved=JSON.parse(localStorage[key]||'[]');if(Array.isArray(saved))return saved}catch{}
     return []
   })
   const requested=new URLSearchParams(location.search).get('tanda')
-  const direct=['1','2','3'].includes(requested)
+  const direct=['1','2','3','4'].includes(requested)
   let round=records[0].filter(Boolean).length===3?1:0
-  try{if(['0','1','2'].includes(localStorage.shedRound))round=Number(localStorage.shedRound)}catch{}
+  try{if(['0','1','2','3'].includes(localStorage.shedRound))round=Number(localStorage.shedRound)}catch{}
   if(direct)round=Number(requested)-1
   const tablet=/iPad/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1)
   let boost=tablet?20:12,hold=4
@@ -989,6 +990,17 @@ function setupLive(){
   const tabs=[...document.querySelectorAll('nav button')]
   let mode=0,chords=direct,session=0,stream,context,timer,changes=[],setlist='',page=0
   let graph,restoreSession
+  let trace=[]
+  function traceReport(){
+    if(!trace.length)return ''
+    const groups=[]
+    for(const frame of trace){
+      const prev=groups.at(-1)
+      if(prev?.text===frame.text)prev.end=frame.time
+      else groups.push({text:frame.text,start:frame.time,end:frame.time})
+    }
+    return 'Pantalla (últimos 5 s, aprox.) · '+groups.map(g=>g.text+' '+((g.end-g.start+90)/1000).toFixed(1)+' s').join(' → ')
+  }
   try{setlist=localStorage.shedSet||''}catch{}
   function stop(){
     session++
@@ -1056,6 +1068,7 @@ function setupLive(){
       const hz=ctx.sampleRate/fft.fftSize
       let confirmedAt=-Infinity
       const stableChord=chordGuard()
+      trace=[]
       let last='',count=0,painted='',previous=''
       draw(null)
       main.querySelector('output').textContent='—'
@@ -1071,6 +1084,7 @@ function setupLive(){
         const now=performance.now()
         const status=main.querySelector('#status'),out=main.querySelector('output')
         if(activeMode!==chords){
+          trace=[]
           activeMode=chords
           last=painted=previous=''
           count=0
@@ -1094,6 +1108,12 @@ function setupLive(){
         last=signature
         if(!result&&count>=4)previous=''
         const accept=chords?stableChord(reading,result,band.peak,count):result&&count>=2
+        if(chords){
+          const retained=reading&&(!hold||now-confirmedAt<hold*1000)
+          const text=accept?name:retained?reading.name+(now-confirmedAt>=360?' retenido':''):'—'
+          trace.push({time:now,text})
+          while(trace.length&&now-trace[0].time>=5000)trace.shift()
+        }
         if(!accept){
           if(reading&&hold&&now-confirmedAt>=hold*1000){
             painted=''
@@ -1134,9 +1154,9 @@ function setupLive(){
       <button id="single" aria-pressed="${!chords}">Una nota</button>
       <button id="chord" aria-pressed="${chords}">Acordes</button>
       </div><button id="mic" class="primary">Activar micro</button></div>
-      <div id="rounds"><button>Tanda 1 · Do</button><button>Tanda 2 · Re</button><button>Tanda 3 · Octavas</button><button id="refreshShed">Actualizar app</button></div>
+      <div id="rounds"><button>Tanda 1 · Do</button><button>Tanda 2 · Re</button><button>Tanda 3 · Octavas</button><button>Tanda 4 · Sol</button><button id="refreshShed">Actualizar app</button></div>
       <div class="listenSettings">
-        <strong>Ensayo · 3.6</strong>
+        <strong>Ensayo · 3.7</strong>
         <label>Sensibilidad <select id="sensitivity">
           <option value="0">Normal</option><option value="12">Alta</option>
           <option value="20">Muy alta</option><option value="28">Máxima</option>
@@ -1158,6 +1178,7 @@ function setupLive(){
       <p>${chords?'Toca un acorde sostenido. Si omites la fundamental, selecciónala arriba. El signo ? indica que hay notas sin un cifrado claro.':'Toca una nota larga. Altura de concierto, La4 a 440 Hz.'}</p>`
     const roundButtons=main.querySelectorAll('#rounds button:not(#refreshShed)')
     roundButtons.forEach((b,i)=>b.onclick=()=>{
+        trace=[]
       round=i
       try{localStorage.shedRound=String(round)}catch{}
       if(!chords){
@@ -1184,9 +1205,10 @@ function setupLive(){
     draw(null)
     if(chords){
       const selector=main.querySelector('#forceRoot')
-      const report=()=>['Ensayo 3.6 · Fundamental '+selector.selectedOptions[0].textContent,
+      const report=()=>['Ensayo 3.7 · Fundamental '+selector.selectedOptions[0].textContent,
         reading.name,reading.detail,main.querySelector('#heights').textContent,
-        round===2&&reading.peaks?.length?'Picos relativos (dB) · '+reading.peaks.map(([k,db])=>chromatic[k%12]+(Math.floor(k/12)-1)+' '+db).join(' · '):'',
+        round>=2&&reading.peaks?.length?'Picos relativos (dB) · '+reading.peaks.map(([k,db])=>chromatic[k%12]+(Math.floor(k/12)-1)+' '+db).join(' · '):'',
+        traceReport(),
         main.querySelector('#otherChords').textContent].filter(Boolean).join('\n')
       const msg=main.querySelector('#trialMsg')
       main.querySelector('#trial').open=expand
@@ -1201,7 +1223,8 @@ function setupLive(){
           b.textContent=label+(samples[i]?' → '+samples[i].name:'')
           b.onclick=()=>{
             if(forced!==-1){msg.textContent='Elige Automática para probar sin pistas.';return}
-            samples[i]={name:reading?.name||'Sin lectura',text:reading?report():'Sin lectura',boost}
+            samples[i]={name:reading?.name||'Sin lectura',text:reading?report():'Sin lectura\n'+traceReport(),boost}
+            trace=[]
             try{localStorage[trialKeys[round]]=JSON.stringify(samples);msg.textContent='Anotado · '+samples.filter(Boolean).length+' de 3'}
             catch{msg.textContent='Anotado solo en esta pestaña'}
             refreshTargets()
