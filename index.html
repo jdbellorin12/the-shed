@@ -922,7 +922,32 @@ function detect(db,hz,chords,boost=12,band=inputBand(db,hz),forced=-1){
   }
   return result
 }
-if(typeof module!=='undefined')module.exports=Object.assign(detect,{identify,keyboard,livePitches,liveStaff,liveNeck})
+// Al extinguirse una cuerda, una parte del acorde no es necesariamente otro ataque.
+function chordGuard(){
+  let high=-Infinity,low=Infinity,attack=false
+  return (old,next,level,count)=>{
+    if(!old||old.unknown){
+      high=-Infinity;low=Infinity;attack=false
+    }else{
+      if(level>low+5)attack=true
+      low=Math.min(low,level)
+      if(!next)return false
+      if(next.unknown&&!attack)return false
+      const before=new Set(old.keys.map(k=>k%12))
+      const after=new Set(next.keys.map(k=>k%12))
+      const subset=after.size<before.size&&[...after].every(pc=>before.has(pc))
+      if(!attack&&subset&&(level<high-6||count<7))return false
+      if(!attack&&next.name!==old.name&&count<4)return false
+    }
+    if(!next||count<(next.unknown?4:2))return false
+    if(attack||old?.name!==next.name){high=level;low=level}
+    high=Math.max(high,level)
+    if(level>=high-2)low=level
+    attack=false
+    return true
+  }
+}
+if(typeof module!=='undefined')module.exports=Object.assign(detect,{identify,keyboard,livePitches,liveStaff,liveNeck,chordGuard})
 else setupLive()
 function setupLive(){
   let view='neck',reading=null,forced=-1
@@ -1030,6 +1055,7 @@ function setupLive(){
       const wave=new Float32Array(fft.fftSize)
       const hz=ctx.sampleRate/fft.fftSize
       let confirmedAt=-Infinity
+      const stableChord=chordGuard()
       let last='',count=0,painted='',previous=''
       draw(null)
       main.querySelector('output').textContent='—'
@@ -1066,8 +1092,9 @@ function setupLive(){
         const signature=result?.unknown?result.keys.join():name
         count=signature===last?count+1:1
         last=signature
-        if((!result||result.unknown)&&count>=4)previous=''
-        if(!result||count<(result.unknown?4:2)){
+        if(!result&&count>=4)previous=''
+        const accept=chords?stableChord(reading,result,band.peak,count):result&&count>=2
+        if(!accept){
           if(reading&&hold&&now-confirmedAt>=hold*1000){
             painted=''
             draw(null)
@@ -1109,7 +1136,7 @@ function setupLive(){
       </div><button id="mic" class="primary">Activar micro</button></div>
       <div id="rounds"><button>Tanda 1 · Do</button><button>Tanda 2 · Re</button><button>Tanda 3 · Octavas</button><button id="refreshShed">Actualizar app</button></div>
       <div class="listenSettings">
-        <strong>Ensayo · 3.5</strong>
+        <strong>Ensayo · 3.6</strong>
         <label>Sensibilidad <select id="sensitivity">
           <option value="0">Normal</option><option value="12">Alta</option>
           <option value="20">Muy alta</option><option value="28">Máxima</option>
@@ -1157,7 +1184,7 @@ function setupLive(){
     draw(null)
     if(chords){
       const selector=main.querySelector('#forceRoot')
-      const report=()=>['Ensayo 3.5 · Fundamental '+selector.selectedOptions[0].textContent,
+      const report=()=>['Ensayo 3.6 · Fundamental '+selector.selectedOptions[0].textContent,
         reading.name,reading.detail,main.querySelector('#heights').textContent,
         round===2&&reading.peaks?.length?'Picos relativos (dB) · '+reading.peaks.map(([k,db])=>chromatic[k%12]+(Math.floor(k/12)-1)+' '+db).join(' · '):'',
         main.querySelector('#otherChords').textContent].filter(Boolean).join('\n')
