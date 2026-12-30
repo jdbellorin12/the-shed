@@ -278,7 +278,7 @@ function lessonWav(events){
 let playing=null
 function silence(){
   if(!playing)return
-  const {btn,audio,url,timer}=playing
+  const {btn,audio,url,timer,session,previous}=playing
   playing=null
   clearTimeout(timer)
   audio.onended=audio.onerror=null
@@ -286,6 +286,7 @@ function silence(){
   audio.removeAttribute('src')
   audio.load()
   audio.remove()
+  try{if(session?.type==='playback')session.type=previous}catch{}
   URL.revokeObjectURL(url)
   btn.setAttribute('aria-pressed','false')
 }
@@ -296,9 +297,21 @@ function hear(btn){
   const h=btn.dataset.index!==undefined?state.history[+btn.dataset.index]:
     state.feedback?state.history.at(-1):nextQuestion(state.history)
   const audio=document.createElement('audio')
-  audio.hidden=true
-  document.body.append(audio)
+  audio.controls=true
+  audio.preload='auto'
+  audio.muted=false
+  audio.setAttribute('aria-label','Reproductor del ejemplo')
+  const anchor=btn.closest('.examples')||btn
+  anchor.after(audio)
   const run=playing={btn,audio,url:URL.createObjectURL(lessonWav(example(question(h),btn.dataset.sound,h.value)))}
+  try{
+    const session=navigator.audioSession
+    if(session){
+      run.previous=session.type
+      session.type='playback'
+      run.session=session
+    }
+  }catch{}
   const failed=()=>{
     if(playing!==run)return
     silence()
@@ -309,9 +322,14 @@ function hear(btn){
   btn.setAttribute('aria-pressed','true')
   audio.onended=()=>{if(playing===run)silence()}
   audio.onerror=failed
-  run.timer=setTimeout(()=>{if(audio.currentTime===0)failed()},3000)
+  run.timer=setTimeout(()=>{if(playing===run&&audio.currentTime===0)btn.textContent='Pulsa ▶ en el reproductor'},3000)
+  audio.onplaying=()=>{if(playing===run)btn.textContent=btn.dataset.label}
   audio.src=run.url
-  try{audio.play().catch(failed)}catch{failed()}
+  try{audio.play().catch(e=>{
+    if(playing!==run)return
+    if(e.name==='NotAllowedError')btn.textContent='Pulsa ▶ en el reproductor'
+    else failed()
+  })}catch{failed()}
 }
 function listenButton(mode,label,index){
   return `<button class="hear" aria-pressed="false" data-sound="${mode}" ${index===undefined?'':'data-index="'+index+'"'}>${label}</button>`
