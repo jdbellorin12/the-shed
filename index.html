@@ -891,7 +891,12 @@ function detect(db,hz,chords,boost=12,band=inputBand(db,hz),forced=-1){
     const midi=Math.round(tone.m), cents=Math.round((tone.m-midi)*100)
     return {keys:[midi],name:chromatic[midi%12]+(Math.floor(midi/12)-1),detail:Math.round(tone.f*10)/10+' Hz · '+(cents>0?'+':'')+cents+' cents'}
   }
-  return chordReading(tones.map(t=>Math.round(t.m)).sort((a,b)=>a-b),forced)
+  const result=chordReading(tones.map(t=>Math.round(t.m)).sort((a,b)=>a-b),forced)
+  if(result){
+    // Picos originales, antes de descartar armónicos. Solo para comparar octavas.
+    result.peaks=peaks.filter(p=>p.power>=loudest-35).map(p=>[Math.round(p.m),Math.round(p.power-loudest)])
+  }
+  return result
 }
 if(typeof module!=='undefined')module.exports=Object.assign(detect,{identify,keyboard,livePitches,liveStaff,liveNeck})
 else setupLive()
@@ -899,17 +904,18 @@ function setupLive(){
   let view='neck',reading=null,forced=-1
   const rounds=[
     ['C7 · x3231x','C9 · x3233x','C7(♯9) · x3234x'],
-    ['Dmaj7 · x57675','Dm7 · x57565','Dm7♭5 · x5656x']
+    ['Dmaj7 · x57675','Dm7 · x57565','Dm7♭5 · x5656x'],
+    ['Dm7 · x5756x','Dm · x5776x','Dm7 · x57565']
   ]
-  const trialKeys=['shedTrial','shedTrial2']
+  const trialKeys=['shedTrial','shedTrial2','shedTrial3']
   const records=trialKeys.map(key=>{
     try{const saved=JSON.parse(localStorage[key]||'[]');if(Array.isArray(saved))return saved}catch{}
     return []
   })
   const requested=new URLSearchParams(location.search).get('tanda')
-  const direct=['1','2'].includes(requested)
+  const direct=['1','2','3'].includes(requested)
   let round=records[0].filter(Boolean).length===3?1:0
-  try{if(['0','1'].includes(localStorage.shedRound))round=Number(localStorage.shedRound)}catch{}
+  try{if(['0','1','2'].includes(localStorage.shedRound))round=Number(localStorage.shedRound)}catch{}
   if(direct)round=Number(requested)-1
   const tablet=/iPad/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1)
   let boost=tablet?20:12,hold=4
@@ -957,7 +963,7 @@ function setupLive(){
   }
   window.addEventListener('pagehide',stop)
   document.addEventListener('visibilitychange',()=>{if(document.hidden)stop()})
-  async function listen(compat=false){
+  async function listen(compat=tablet){
     if(context){stop();return}
     const id=++session
     const current=()=>session===id
@@ -1077,9 +1083,9 @@ function setupLive(){
       <button id="single" aria-pressed="${!chords}">Una nota</button>
       <button id="chord" aria-pressed="${chords}">Acordes</button>
       </div><button id="mic" class="primary">Activar micro</button></div>
-      <div id="rounds"><button>Tanda 1 · Do</button><button>Tanda 2 · Re</button><button id="refreshShed">Actualizar app</button></div>
+      <div id="rounds"><button>Tanda 1 · Do</button><button>Tanda 2 · Re</button><button>Tanda 3 · Octavas</button><button id="refreshShed">Actualizar app</button></div>
       <div class="listenSettings">
-        <strong>Ensayo · 3.3</strong>
+        <strong>Ensayo · 3.4</strong>
         <label>Sensibilidad <select id="sensitivity">
           <option value="0">Normal</option><option value="12">Alta</option>
           <option value="20">Muy alta</option><option value="28">Máxima</option>
@@ -1127,8 +1133,9 @@ function setupLive(){
     draw(null)
     if(chords){
       const selector=main.querySelector('#forceRoot')
-      const report=()=>['Ensayo 3.3 · Fundamental '+selector.selectedOptions[0].textContent,
+      const report=()=>['Ensayo 3.4 · Fundamental '+selector.selectedOptions[0].textContent,
         reading.name,reading.detail,main.querySelector('#heights').textContent,
+        round===2&&reading.peaks?.length?'Picos relativos (dB) · '+reading.peaks.map(([k,db])=>chromatic[k%12]+(Math.floor(k/12)-1)+' '+db).join(' · '):'',
         main.querySelector('#otherChords').textContent].filter(Boolean).join('\n')
       const msg=main.querySelector('#trialMsg')
       main.querySelector('#trial').open=expand
@@ -1170,6 +1177,7 @@ function setupLive(){
         forced=Number(selector.value)
         if(!reading)return
         const next=chordReading(reading.keys,forced)
+        next.peaks=reading.peaks
         main.querySelector('output').textContent=next.name
         main.querySelector('#status').textContent=next.detail
         draw(next)
