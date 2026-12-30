@@ -889,9 +889,20 @@ if(typeof module!=='undefined')module.exports=Object.assign(detect,{identify,key
 else setupLive()
 function setupLive(){
   let view='neck',reading=null,forced=-1
-  const targets=['C7 · x3231x','C9 · x3233x','C7(♯9) · x3234x']
-  let samples=[]
-  try{const saved=JSON.parse(localStorage.shedTrial||'[]');if(Array.isArray(saved))samples=saved}catch{}
+  const rounds=[
+    ['C7 · x3231x','C9 · x3233x','C7(♯9) · x3234x'],
+    ['Dmaj7 · x57675','Dm7 · x57565','Dm7♭5 · x5656x']
+  ]
+  const trialKeys=['shedTrial','shedTrial2']
+  const records=trialKeys.map(key=>{
+    try{const saved=JSON.parse(localStorage[key]||'[]');if(Array.isArray(saved))return saved}catch{}
+    return []
+  })
+  const requested=new URLSearchParams(location.search).get('tanda')
+  const direct=['1','2'].includes(requested)
+  let round=records[0].filter(Boolean).length===3?1:0
+  try{if(['0','1'].includes(localStorage.shedRound))round=Number(localStorage.shedRound)}catch{}
+  if(direct)round=Number(requested)-1
   const tablet=/iPad/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1)
   let boost=tablet?20:12,hold=4
   try{
@@ -913,7 +924,7 @@ function setupLive(){
     for(const b of main.querySelectorAll('[data-view]'))b.setAttribute('aria-pressed',b.dataset.view===view)
   }
   const tabs=[...document.querySelectorAll('nav button')]
-  let mode=0,chords=false,session=0,stream,context,timer,changes=[],setlist='',page=0
+  let mode=0,chords=direct,session=0,stream,context,timer,changes=[],setlist='',page=0
   try{setlist=localStorage.shedSet||''}catch{}
   function stop(){
     session++
@@ -1014,7 +1025,7 @@ function setupLive(){
       <button id="chord" aria-pressed="${chords}">Acordes</button>
       </div><button id="mic" class="primary">Activar micro</button></div>
       <div class="listenSettings">
-        <strong>Ensayo · 3.0</strong>
+        <strong>Ensayo · 3.1</strong>
         <label>Sensibilidad <select id="sensitivity">
           <option value="0">Normal</option><option value="12">Alta</option>
           <option value="20">Muy alta</option><option value="28">Máxima</option>
@@ -1027,7 +1038,7 @@ function setupLive(){
       </div>
       ${chords?'<div class="rootChoice"><label>Fundamental <select id="forceRoot"><option value="-1">Automática</option>'+rootNames.map((r,i)=>'<option value="'+i+'">'+degreeText(r)+'</option>').join('')+'</select></label><span id="otherChords"></span></div>':''}
       <div class="listenBar"><output>—</output><p id="status">Micro apagado</p></div>
-      ${chords?'<details id="trial"><summary>Prueba de guitarra · Tanda 1</summary><p>Fundamental automática. De 6.ª a 1.ª, x = cuerda apagada. Pulsa las cuatro cuerdas a la vez, mantén 3 s y toca el botón del acorde que has tocado para anotar la lectura.</p><div id="targets"></div><button id="copyTrial">Copiar tanda</button><span id="trialMsg" role="status"></span></details>':''}
+      ${chords?'<details id="trial"><summary></summary><div id="rounds"><button>Tanda 1 · Do</button><button>Tanda 2 · Re</button></div><p>Fundamental automática. De 6.ª a 1.ª, x = cuerda apagada. Pulsa juntas las cuerdas indicadas, mantén 3 s y toca el botón del acorde para anotar la lectura.</p><div id="targets"></div><button id="copyTrial">Copiar tanda</button><span id="trialMsg" role="status"></span></details>':''}
       <button data-view="neck">Mástil</button><button data-view="piano">Piano y pentagrama</button>
       <div class="instruments"><div id="keys"></div><div id="heights"></div></div>
       <p>Escucha local sin grabar · La4 = 440 Hz</p></article>
@@ -1036,11 +1047,22 @@ function setupLive(){
     draw(null)
     if(chords){
       const selector=main.querySelector('#forceRoot')
-      const report=()=>['Ensayo 3.0 · Fundamental '+selector.selectedOptions[0].textContent,
+      const report=()=>['Ensayo 3.1 · Fundamental '+selector.selectedOptions[0].textContent,
         reading.name,reading.detail,main.querySelector('#heights').textContent,
         main.querySelector('#otherChords').textContent].filter(Boolean).join('\n')
       const msg=main.querySelector('#trialMsg')
+      main.querySelector('#trial').open=direct
+      const roundButtons=main.querySelectorAll('#rounds button')
+      roundButtons.forEach((b,i)=>b.onclick=()=>{
+        round=i
+        try{localStorage.shedRound=String(round)}catch{}
+        msg.textContent=''
+        showTargets()
+      })
       function showTargets(){
+        const targets=rounds[round],samples=records[round]
+        main.querySelector('#trial summary').textContent='Prueba de guitarra · Tanda '+(round+1)
+        roundButtons.forEach((b,i)=>b.setAttribute('aria-pressed',i===round))
         const panel=main.querySelector('#targets')
         panel.replaceChildren()
         targets.forEach((label,i)=>{
@@ -1049,7 +1071,7 @@ function setupLive(){
           b.onclick=()=>{
             if(forced!==-1){msg.textContent='Elige Automática para probar sin pistas.';return}
             samples[i]={name:reading?.name||'Sin lectura',text:reading?report():'Sin lectura',boost}
-            try{localStorage.shedTrial=JSON.stringify(samples);msg.textContent='Anotado · '+samples.filter(Boolean).length+' de 3'}
+            try{localStorage[trialKeys[round]]=JSON.stringify(samples);msg.textContent='Anotado · '+samples.filter(Boolean).length+' de 3'}
             catch{msg.textContent='Anotado solo en esta pestaña'}
             showTargets()
           }
@@ -1058,6 +1080,7 @@ function setupLive(){
       }
       showTargets()
       main.querySelector('#copyTrial').onclick=async()=>{
+        const targets=rounds[round],samples=records[round]
         const text=targets.map((label,i)=>label+'\n'+(samples[i]?'Sensibilidad +'+samples[i].boost+' dB\n'+samples[i].text:'Pendiente')).join('\n\n')
         try{await navigator.clipboard.writeText(text);msg.textContent='Tanda copiada · Pégala en el chat'}
         catch{msg.textContent=text}
