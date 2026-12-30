@@ -718,11 +718,11 @@ const liveSpell=typeof module==='undefined'?spell:require('./music.js').spell
 const rootNames='C Db D Eb E F F# G Ab A Bb B'.split(' ')
 const degreeText=s=>s.replaceAll('b','♭').replaceAll('#','♯')
 const qualities=new Map()
-function registerQuality(type,degrees,cost=0){
+function registerQuality(type,degrees,cost=0,noFifth=false){
   const mask=degrees.reduce((bits,d)=>bits|1<<liveSpell('C',d).pc,0)
   if(!qualities.has(mask))qualities.set(mask,[])
   const options=qualities.get(mask)
-  if(!options.some(o=>o.type===type))options.push({type,degrees,cost})
+  if(!options.some(o=>o.type===type))options.push({type,degrees,cost,noFifth})
 }
 // Formas relativas a la fundamental. Solo se permite omitir la quinta justa.
 for(const type of ['','m','7','maj7','m7','m7♭5','9','maj9','m9','add9','madd9',
@@ -759,7 +759,7 @@ for(const [prefix,third,seventh] of [['','3','b7'],['m','b3','b7'],['maj','3','7
 for(const options of [...qualities.values()].map(group=>group.slice())){
   for(const {type,degrees,cost} of options){
     if(degrees.length>=4&&degrees.includes('5'))
-      registerQuality(type,degrees.filter(d=>d!=='5'),cost+3)
+      registerQuality(type,degrees.filter(d=>d!=='5'),cost+3,true)
   }
 }
 function identify(keys,forced=-1){
@@ -776,7 +776,7 @@ function identify(keys,forced=-1){
       const low=list.find(n=>n.pc===bass)
       const name=liveSpell(rootNames[root],'1').symbol+option.type+(bass===root?'':'/'+low.symbol)
       const score=option.cost+(bass===root?0:3.5)
-      hits.push({name,score,list,rootless,low,root})
+      hits.push({name,score,list,rootless,low,root,noFifth:option.noFifth})
     }
   }
   hits.sort((a,b)=>a.score-b.score)
@@ -785,9 +785,10 @@ function identify(keys,forced=-1){
   const inv=list.indexOf(low)
   const position=rootless?'Sin fundamental':bass===root?'Estado fundamental':
     inv<4&&!['9','b9','#9','11','#11','13','b13'].includes(low.degree)&&list.some(n=>n.degree.endsWith('5'))?inv+'.ª inversión':'Bajo '+low.name
-  const alternatives=hits.slice(1).map(h=>h.name)
-  const detail=position+' · '+list.map(n=>n.name+' ('+degreeText(n.degree)+')').join(' · ')
-  return {keys,name,detail,list,alternatives}
+  const omitted=h=>h.noFifth?' (sin 5.ª)':''
+  const alternatives=hits.slice(1).map(h=>h.name+omitted(h))
+  const detail=position+omitted(hits[0])+' · '+list.map(n=>n.name+' ('+degreeText(n.degree)+')').join(' · ')
+  return {keys,name,detail,list,alternatives,root,noFifth:hits[0].noFifth}
 }
 function chordReading(keys,forced){
   if(new Set(keys.map(k=>k%12)).size<2)return null
@@ -891,8 +892,31 @@ function detect(db,hz,chords,boost=12,band=inputBand(db,hz),forced=-1){
     const midi=Math.round(tone.m), cents=Math.round((tone.m-midi)*100)
     return {keys:[midi],name:chromatic[midi%12]+(Math.floor(midi/12)-1),detail:Math.round(tone.f*10)/10+' Hz · '+(cents>0?'+':'')+cents+' cents'}
   }
-  const result=chordReading(tones.map(t=>Math.round(t.m)).sort((a,b)=>a-b),forced)
+  const keys=[...new Set(tones.map(t=>Math.round(t.m)))].sort((a,b)=>a-b)
+  let result=chordReading(keys,forced)
+  // Solo recuperar un pico medido que complete la quinta del mismo acorde.
+  if(result?.noFifth){
+    const weak=peaks.filter(p=>p.power>=loudest-33&&p.power<loudest-28&&
+      Math.round(p.m)%12===(result.root+7)%12&&p.m>keys[0]&&
+      Math.abs(p.m-Math.round(p.m))<.32&&
+      !tones.some(t=>Math.abs(p.f/t.f-Math.round(p.f/t.f))<.035))
+      .sort((a,b)=>b.power-a.power)[0]
+    if(weak){
+      const full=identify([...keys,Math.round(weak.m)].sort((a,b)=>a-b),forced)
+      if(full?.name===result.name){
+        result=full
+        result.detail+=' · Quinta débil'
+      }
+    }
+  }
   if(result){
+    // Un pico de octava por sí solo no prueba que se haya pulsado otra cuerda.
+    const uncertain=keys.filter(k=>keys.includes(k-12)&&
+      tones.find(t=>Math.round(t.m)===k).power<=tones.find(t=>Math.round(t.m)===k-12).power+4)
+    if(uncertain.length){
+      const names=livePitches(result).filter(n=>uncertain.includes(n.k)).map(n=>n.name+n.octave)
+      result.detail+=' · Posible armónico: '+names.join(', ')
+    }
     // Picos originales, antes de descartar armónicos. Solo para comparar octavas.
     result.peaks=peaks.filter(p=>p.power>=loudest-35).map(p=>[Math.round(p.m),Math.round(p.power-loudest)])
   }
@@ -1085,7 +1109,7 @@ function setupLive(){
       </div><button id="mic" class="primary">Activar micro</button></div>
       <div id="rounds"><button>Tanda 1 · Do</button><button>Tanda 2 · Re</button><button>Tanda 3 · Octavas</button><button id="refreshShed">Actualizar app</button></div>
       <div class="listenSettings">
-        <strong>Ensayo · 3.4</strong>
+        <strong>Ensayo · 3.5</strong>
         <label>Sensibilidad <select id="sensitivity">
           <option value="0">Normal</option><option value="12">Alta</option>
           <option value="20">Muy alta</option><option value="28">Máxima</option>
@@ -1133,7 +1157,7 @@ function setupLive(){
     draw(null)
     if(chords){
       const selector=main.querySelector('#forceRoot')
-      const report=()=>['Ensayo 3.4 · Fundamental '+selector.selectedOptions[0].textContent,
+      const report=()=>['Ensayo 3.5 · Fundamental '+selector.selectedOptions[0].textContent,
         reading.name,reading.detail,main.querySelector('#heights').textContent,
         round===2&&reading.peaks?.length?'Picos relativos (dB) · '+reading.peaks.map(([k,db])=>chromatic[k%12]+(Math.floor(k/12)-1)+' '+db).join(' · '):'',
         main.querySelector('#otherChords').textContent].filter(Boolean).join('\n')
