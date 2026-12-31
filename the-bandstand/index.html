@@ -488,6 +488,79 @@ if(typeof module!=='undefined')module.exports=Object.assign(detect,{identify,key
 
 </script>
 <script>
+// Resumen armónico para mezcla. Cada clase de altura aporta como máximo
+// un pico por ventana, aunque esté doblada en varias octavas.
+function backingTracker(emit){
+  const c=new Float32Array(12),bass=new Float32Array(12)
+  let active='',candidate='',votes=0,miss=0
+  function gap(){
+    if(++miss===9){
+      active=candidate='';votes=0;c.fill(0);bass.fill(0);emit(null)
+    }
+  }
+  return (data,hz,band)=>{
+    const raw=new Float32Array(12),low=new Float32Array(12)
+    const floor=Math.max(-85,band.noise+12,band.peak-34)
+    for(let i=2;i<data.length-1&&i*hz<1400;i++){
+      const p=data[i],l=data[i-1],r=data[i+1]
+      if(p<floor||p<=l||p<=r)continue
+      const offset=.5*(l-r)/(l+r-2*p)
+      const f=hz*(i+(Number.isFinite(offset)?offset:0))
+      if(f<39)continue
+      const m=69+12*Math.log2(f/440),k=Math.round(m)%12
+      const weight=10**((p-band.peak)/37)*(1-1.6*(m-Math.round(m))**2)
+      raw[k]=Math.max(raw[k],weight)
+      if(f<165)low[k]=Math.max(low[k],weight)
+    }
+    if(!raw.some(x=>x>0)){gap();return}
+    for(let i=0;i<12;i++){
+      c[i]=c[i]*.66+raw[i]*.34
+      bass[i]=bass[i]*.66+low[i]*.34
+    }
+    const sum=c.reduce((a,b)=>a+b,0)
+    let best=0,second=0,win=null
+    for(let root=0;root<12;root++)for(const third of [3,4]){
+      const a=c[root],b=c[(root+third)%12],d=c[(root+7)%12]
+      if(Math.min(a,b,d)<.055||a+b+d<sum*.44)continue
+      const score=a+b+d+.58*bass[root]+.25*Math.min(a,b,d)
+      if(score>best){second=best;best=score;win={root,third}}
+      else second=Math.max(second,score)
+    }
+    if(!win||best-second<best*.045){votes=Math.max(0,votes-1);gap();return}
+    miss=0
+    const key=win.root+':'+win.third
+    votes=candidate===key?votes+1:1;candidate=key
+    if(votes<3||key===active)return
+    const n=48+win.root
+    const hit=identify([n,n+win.third,n+7],win.root)
+    if(hit){active=key;emit(hit)}
+  }
+}
+
+// Conservar el comienzo de la vuelta aunque cambie la posición de lectura.
+function cycleTracker(){
+  let loop=[],index=-1,errors=0
+  return history=>{
+    const last=history.at(-1)
+    if(loop.length){
+      index=(index+1)%loop.length
+      if(loop[index].name===last.name)errors=0
+      else if(++errors>=2){loop=[];errors=0}
+    }
+    if(!loop.length){
+      for(let n=2;n<=Math.min(16,history.length/2);n++){
+        const part=history.slice(-n)
+        if(part.every((h,i)=>h.name===history[history.length-2*n+i].name)){
+          loop=part;index=n-1;break
+        }
+      }
+    }
+    return {loop,index,forecast:loop.length&&!errors?[1,2].map(j=>loop[(index+j)%loop.length]):[]}
+  }
+}
+
+</script>
+<script>
 // El análisis sólo recibe el espectro. No se graba ni se envía la entrada.
 function capture(update,status,reference){
   let context,stream,timer,epoch=0
@@ -499,7 +572,7 @@ function capture(update,status,reference){
     stream=context=null
     status(false,message)
   }
-  async function start(chords){
+  async function start(chords,base=false){
     stop()
     const ticket=epoch
     status(true,'Permiso de micro…')
@@ -515,7 +588,8 @@ function capture(update,status,reference){
       if(ticket!==epoch)return
       input.getAudioTracks()[0].onended=()=>{if(ticket===epoch)stop('Entrada desconectada')}
       const fft=context.createAnalyser()
-      fft.fftSize=8192
+      fft.fftSize=base?16384:8192
+      const track=base?backingTracker(update):null
       fft.smoothingTimeConstant=0
       context.createMediaStreamSource(stream).connect(fft)
       const hz=context.sampleRate/fft.fftSize
@@ -531,6 +605,7 @@ function capture(update,status,reference){
         }
         fft.getFloatFrequencyData(data)
         const band=inputBand(data,hz)
+        if(track){track(data,hz*440/reference(),band);return}
         const hit=detect(data,hz*440/reference(),true,16,band)
         if(!hit||hit.unknown){
           count=0
@@ -782,17 +857,18 @@ if(icon!=='note'&&icon!=='history')tools.querySelector('.page').insertAdjacentHT
 }
 let chartNow,latest=null,frequency=null,mode='live',running=false
 const history=[]
+let follow=cycleTracker(),cycle={loop:[],forecast:[]}
 let ref=Number(saved('ref',440))
 if(!(ref>=400&&ref<=480))ref=440
 const source=document.createElement('div')
 source.className='source'
-source.innerHTML='<select aria-label="Modo de escucha"><option value="live">Acordes</option><option value="tune">Afinador</option><option value="demo">Demo</option></select><button class="listen"></button><output></output>'
+source.innerHTML='<select aria-label="Modo de escucha"><option value="base">Base</option><option value="live">Acordes</option><option value="tune">Afinador</option><option value="demo">Demo</option></select><button class="listen"></button><output></output>'
 const notice=source.querySelector('output'),listen=source.querySelector('button'),select=source.querySelector('select')
 const fork=document.createElement('button')
 fork.className='fork'
 fork.setAttribute('aria-label','Afinador')
 fork.innerHTML=svg('<path d="M7 2v9a5 5 0 0 0 10 0V2M12 16v5"/><circle cx="12" cy="21" r="1"/>',24,24)
-fork.onclick=()=>{const was=running;setMode(mode==='tune'?'live':'tune');if(was)mic.start(mode==='live')}
+fork.onclick=()=>{const was=running;setMode(mode==='tune'?'live':'tune');if(was)mic.start(mode!=='tune',mode==='base')}
 source.prepend(fork)
 const tuner=document.createElement('div')
 tuner.className='tuner'
@@ -838,7 +914,7 @@ function refreshReading(){
 const mic=capture(value=>{
   if(mode==='tune'){frequency=value;tune();return}
   latest=value
-  if(value&&history.at(-1)?.name!==value.name){history.push(value);if(history.length>64)history.shift()}
+  if(value&&history.at(-1)?.name!==value.name){history.push(value);if(history.length>64)history.shift();if(mode==='base')cycle=follow(history)}
   draw(true);refreshReading()
 },(active,message)=>{
   running=active
@@ -849,15 +925,15 @@ const mic=capture(value=>{
 },()=>ref)
 function setMode(m){
   mic.stop()
-  select.value=mode=m;fork.setAttribute('aria-pressed',m==='tune')
+  if(mode!==m){history.length=0;follow=cycleTracker();cycle={loop:[],forecast:[]}};select.value=mode=m;fork.setAttribute('aria-pressed',m==='tune')
   shown.fill(false)
   listen.hidden=m==='demo'
   if(m==='demo')notice.textContent='Datos de ejemplo'
-  else if(m==='live')notice.textContent='La '+ref+' Hz'
+  else if(m==='base')notice.textContent='0.2 · Tríadas';else if(m==='live')notice.textContent='La '+ref+' Hz'
   draw()
 }
 select.onchange=()=>setMode(select.value)
-listen.onclick=()=>running?mic.stop():mic.start(mode==='live')
+listen.onclick=()=>running?mic.stop():mic.start(mode!=='tune',mode==='base')
 function draw(audioOnly=false){
 chartNow=[['Cm7','F7','B♭maj7','G7'],['Am7','D7','Gmaj7','E7'],['Dm7','G7','Cmaj7','A7']][inst]
 if(!audioOnly)renderTools()
@@ -879,16 +955,16 @@ nav.forEach((b,i)=>b.setAttribute('aria-pressed',i===inst))
 tiles.forEach((b,i)=>{b.innerHTML=shown[i]?'<strong>'+values[i]+'</strong>':icons[i];b.setAttribute('aria-label',shown[i]?names[i]+' '+values[i]+', tapar':'Destapar '+names[i]);b.setAttribute('aria-expanded',shown[i])})
 if(shown[0])tiles[0].innerHTML=route
 if(shown[1])tiles[1].innerHTML=home
-if(mode==='live'){
+if(mode==='live'||mode==='base'){
   const text=written(latest,inst)
-  const readings=[text,'Pendiente','Pendiente','Pendiente',history.slice(-4).map(h=>written(h,inst)).join(' · ')||'—']
+  const readings=[text,'Pendiente','Pendiente','Pendiente',(cycle.loop.length?'↻ ':'')+(cycle.loop.length?cycle.loop:history.slice(-4)).map(h=>written(h,inst)).join(' · ')||'—']
   tiles.forEach((b,i)=>{
     if(!shown[i])return
     b.innerHTML='<strong class="'+(i===0&&text.length>6?'wide':text.length>3?'long':'')+'">'+readings[i]+'</strong>'
     b.setAttribute('aria-label',names[i]+' '+readings[i]+', tapar')
   })
   if(shown[5]){
-    const guess=latest?anticipate(history).map(h=>written(h,inst)):[]
+    const guess=latest?(mode==='base'?cycle.forecast:anticipate(history)).map(h=>written(h,inst)):[]
     ahead.innerHTML=guess.length?'<span>'+arrow+'<strong>'+guess[0]+'?</strong></span><span>'+pair+'<b>'+guess[1]+'?</b></span>':'—'
     ahead.setAttribute('aria-label','Anticipación estimada: '+(guess.join(', ')||'sin datos'))
   }
@@ -900,10 +976,11 @@ all.innerHTML=svg('<path d="M2 14Q16 -5 30 14Q16 33 2 14Z"/><circle cx="16" cy="
 nav.forEach((b,i)=>b.onclick=()=>{inst=i;save('instrument',i);loadInk();draw()})
 all.onclick=()=>{if(view){const open=!(shown[0]||shown[5]);shown[0]=shown[5]=open}else shown.fill(!shown.some(Boolean));draw()}
 a.querySelectorAll('button').forEach(b=>b.classList.add('cursor-interaction'))
-setMode('live')
+setMode('base')
 return draw
 })
 })()
+
 
 
 
